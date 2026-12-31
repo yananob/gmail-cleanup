@@ -11,6 +11,7 @@ use Monolog\Logger;
 use Monolog\Handler\StreamHandler;
 use App\AppConfig;
 use App\ConfigRepository;
+use App\EventRunner;
 use App\GmailCleanupHandler;
 use App\Query;
 use eftec\bladeone\BladeOne;
@@ -62,20 +63,24 @@ function main_event(CloudEventInterface $event): void
     $logger = new Logger('gmail-cleanup');
     $logger->pushHandler(new StreamHandler('php://stdout', Logger::INFO));
 
-    // PHP 8.4 ランタイムにおける gRPC/gax (CredentialsWrapper) のコールスタック無限再帰エラーを回避するため 'transport' => 'rest' を指定
-    $firestore = new FirestoreClient([
-        'transport' => 'rest',
-    ]);
+    // 各種クライアントやサービスの初期化より前に開始ログを出し、
+    // 初期化・ハンドラー実行の失敗もERRORログに残して再throwする
+    (new EventRunner($logger))->run($event, function () use ($event, $logger): void {
+        // PHP 8.4 ランタイムにおける gRPC/gax (CredentialsWrapper) のコールスタック無限再帰エラーを回避するため 'transport' => 'rest' を指定
+        $firestore = new FirestoreClient([
+            'transport' => 'rest',
+        ]);
 
-    // Google Client for Gmail API
-    $clientFactory = new GmailClientFactory();
-    $client = $clientFactory->create();
-    $service = new Gmail($client);
+        // Google Client for Gmail API
+        $clientFactory = new GmailClientFactory();
+        $client = $clientFactory->create();
+        $service = new Gmail($client);
 
-    $rootCollection = AppConfig::getFirestoreRootCollection();
-    $configRepository = new ConfigRepository($firestore, $rootCollection);
-    $query = new Query();
+        $rootCollection = AppConfig::getFirestoreRootCollection();
+        $configRepository = new ConfigRepository($firestore, $rootCollection);
+        $query = new Query();
 
-    $handler = new GmailCleanupHandler($logger, $service, $query, $configRepository);
-    $handler->handle($event);
+        $handler = new GmailCleanupHandler($logger, $service, $query, $configRepository);
+        $handler->handle($event);
+    });
 }
