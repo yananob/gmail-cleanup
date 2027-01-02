@@ -23,6 +23,7 @@ if (php_sapi_name() != 'cli') {
     throw new Exception('This application must be run on the command line.');
 }
 
+use App\Service\GmailClientFactory;
 use Google\Client;
 use Google\Service\Gmail;
 
@@ -36,29 +37,33 @@ function getClient(array $scopes)
     $client->setApplicationName('Gmail API PHP Quickstart');
     // $client->setScopes('https://www.googleapis.com/auth/gmail.addons.current.message.readonly');
     $client->setScopes($scopes);
-    $authConfig = getenv("GOOGLE_API_CLIENT_SECRET");
-    $client->setAuthConfig(json_decode($authConfig, true));
+
+    // GOOGLE_API_CREDENTIALS（{"client": {...}, "token": {...}}）を読み込む。
+    // token は未取得の場合があるため、ここでは client のみ必須とする。
+    $credentialsJson = getenv('GOOGLE_API_CREDENTIALS');
+    $credentials = $credentialsJson ? json_decode($credentialsJson, true) : null;
+    if (!is_array($credentials) || !isset($credentials['client']) || !is_array($credentials['client'])) {
+        throw new InvalidArgumentException(
+            'GOOGLE_API_CREDENTIALS is not set or does not contain a valid client object.'
+        );
+    }
+    $clientConfig = $credentials['client'];
+    $existingToken = (isset($credentials['token']) && is_array($credentials['token']))
+        ? $credentials['token']
+        : null;
+
+    $client->setAuthConfig($clientConfig);
     $client->setAccessType('offline');
     $client->setPrompt('select_account consent');
     // $client->setRedirectUri('https://www.google.com/');
 
-    // Load previously authorized token from a file, if it exists.
-    // The file token.json stores the user's access and refresh tokens, and is
-    // created automatically when the authorization flow completes for the first
-    // time.
-    $token = getenv("GOOGLE_API_TOKEN");
     $forceReauth = getenv('FORCE_GOOGLE_REAUTH') === 'true';
-    if ($token && !$forceReauth) {
-        $accessToken = json_decode($token, true);
-        if (!is_array($accessToken)) {
-            throw new InvalidArgumentException('GOOGLE_API_TOKEN is not valid JSON.');
-        }
-        $client->setAccessToken($accessToken);
-    } elseif ($token && $forceReauth) {
-        $accessToken = json_decode($token, true);
-        if (is_array($accessToken) && isset($accessToken['access_token'])) {
+    if ($existingToken && !$forceReauth) {
+        $client->setAccessToken($existingToken);
+    } elseif ($existingToken && $forceReauth) {
+        if (isset($existingToken['access_token'])) {
             $revokeClient = clone $client;
-            $revokeClient->setAccessToken($accessToken);
+            $revokeClient->setAccessToken($existingToken);
             $revokeClient->revokeToken();
         }
     }
@@ -70,7 +75,14 @@ function getClient(array $scopes)
         if ($client->getRefreshToken()) {
             echo "getting AccessToken \n";
             $accessTokenReceived = $client->fetchAccessTokenWithRefreshToken($client->getRefreshToken());
-            print_r($accessTokenReceived);
+            if (isset($accessTokenReceived['error'])) {
+                throw new Exception('Failed to refresh access token.');
+            }
+            // 更新レスポンスに refresh_token が含まれない場合は既存のものを保持する
+            if (!isset($accessTokenReceived['refresh_token']) && $existingToken && isset($existingToken['refresh_token'])) {
+                $accessTokenReceived['refresh_token'] = $existingToken['refresh_token'];
+            }
+            $client->setAccessToken($accessTokenReceived);
         } else {
             // Request authorization from the user.
             $authUrl = $client->createAuthUrl();
@@ -80,19 +92,28 @@ function getClient(array $scopes)
 
             // Exchange authorization code for an access token.
             $accessToken = $client->fetchAccessTokenWithAuthCode($authCode);
-            $client->setAccessToken($accessToken);
 
             // Check to see if there was an error.
             if (array_key_exists('error', $accessToken)) {
-                throw new Exception(join(', ', $accessToken));
+                throw new Exception('Failed to fetch access token.');
             }
+            $client->setAccessToken($accessToken);
         }
-        // Save the token to a file.
-        $tokenPath = __DIR__ . '/credentials/googleapi_token.json';
-        if (!file_exists(dirname($tokenPath))) {
-            mkdir(dirname($tokenPath), 0700, true);
+        // Save the updated credentials in GOOGLE_API_CREDENTIALS format.
+        // 認証情報の値は標準出力に出さず、ファイルにのみ保存する。
+        $updatedCredentials = [
+            'client' => $clientConfig,
+            'token' => $client->getAccessToken(),
+        ];
+        // 保存前に形式を検証する（値を含むエラーは出ない）
+        GmailClientFactory::parseCredentials(json_encode($updatedCredentials));
+        $credentialsPath = __DIR__ . '/credentials/googleapi_credentials.json';
+        if (!file_exists(dirname($credentialsPath))) {
+            mkdir(dirname($credentialsPath), 0700, true);
         }
-        file_put_contents($tokenPath, json_encode($client->getAccessToken()));
+        file_put_contents($credentialsPath, json_encode($updatedCredentials));
+        printf("Saved updated GOOGLE_API_CREDENTIALS to %s\n", $credentialsPath);
+        echo "Register its contents as the GOOGLE_API_CREDENTIALS secret.\n";
     }
     return $client;
 }
