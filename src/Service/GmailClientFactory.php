@@ -5,9 +5,51 @@ namespace App\Service;
 use Google\Client;
 use Google\Service\Gmail;
 use App\AppConfig;
+use InvalidArgumentException;
 
 class GmailClientFactory
 {
+    /**
+     * GOOGLE_API_CREDENTIALS の JSON を検証して client / token に分解します。
+     *
+     * 未設定・空文字の場合は null を返します。不正な場合は、認証情報の値を
+     * 含まないメッセージで InvalidArgumentException を投げます。
+     *
+     * @return array{client: array<string, mixed>, token: array<string, mixed>}|null
+     */
+    public static function parseCredentials(?string $credentials): ?array
+    {
+        if ($credentials === null || trim($credentials) === '') {
+            return null;
+        }
+
+        $decoded = json_decode($credentials, true);
+        if (!is_array($decoded) || array_is_list($decoded)) {
+            throw new InvalidArgumentException(
+                'GOOGLE_API_CREDENTIALS is not a valid JSON object.'
+            );
+        }
+
+        foreach (['client', 'token'] as $key) {
+            if (!isset($decoded[$key]) || !is_array($decoded[$key]) || $decoded[$key] === []) {
+                throw new InvalidArgumentException(
+                    "GOOGLE_API_CREDENTIALS is missing a valid '{$key}' object."
+                );
+            }
+        }
+
+        $client = $decoded['client'];
+        $hasClientConfig = (isset($client['installed']) && is_array($client['installed']))
+            || (isset($client['web']) && is_array($client['web']));
+        if (!$hasClientConfig) {
+            throw new InvalidArgumentException(
+                "GOOGLE_API_CREDENTIALS 'client' must contain an 'installed' or 'web' object."
+            );
+        }
+
+        return ['client' => $client, 'token' => $decoded['token']];
+    }
+
     /**
      * Gmail API用の認可済みクライアントを取得します。
      */
@@ -29,27 +71,19 @@ class GmailClientFactory
             Gmail::GMAIL_SETTINGS_BASIC,
         ]);
         $client->setAccessType('offline');
-
-        $authConfig = getenv('GOOGLE_API_CLIENT_SECRET');
-        if ($authConfig) {
-            $decodedAuthConfig = json_decode($authConfig, true);
-            if (is_array($decodedAuthConfig)) {
-                $client->setAuthConfig($decodedAuthConfig);
-            } else {
-                error_log('Invalid JSON in GOOGLE_API_CLIENT_SECRET environment variable.');
-            }
-        }
-        $client->setAccessType('offline');
         $client->setPrompt('select_account consent');
 
-        $token = getenv('GOOGLE_API_TOKEN');
-        if ($token) {
-            $decodedToken = json_decode($token, true);
-            if (is_array($decodedToken)) {
-                $client->setAccessToken($decodedToken);
-            } else {
-                error_log('Invalid JSON in GOOGLE_API_TOKEN environment variable.');
-            }
+        try {
+            $credentials = self::parseCredentials(getenv('GOOGLE_API_CREDENTIALS') ?: null);
+        } catch (InvalidArgumentException $e) {
+            // メッセージにはキー名のみ含まれ、認証情報の値は含まれない
+            error_log($e->getMessage());
+            $credentials = null;
+        }
+
+        if ($credentials !== null) {
+            $client->setAuthConfig($credentials['client']);
+            $client->setAccessToken($credentials['token']);
         }
 
         if ($userEmail = AppConfig::getGmailUserEmail()) {
