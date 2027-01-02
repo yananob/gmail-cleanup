@@ -38,8 +38,7 @@ jobs:
       wip_provider_name: 'github-provider'
       runtime: php84
       secrets_config: |-
-        GOOGLE_API_CLIENT_SECRET
-        GOOGLE_API_TOKEN
+        GOOGLE_API_CREDENTIALS
       # gcs_source_dir: ./public/
       # gcs_bucket_name: XXX-static
       # gcs_bucket_path: test
